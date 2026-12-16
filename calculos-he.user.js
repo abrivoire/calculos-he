@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Calculos HE v2.0
 // @namespace    http://tampermonkey.net/
-// @version      2.3
+// @version      2.4
 // @author       Arcenal e RBA
 // @description  Calculadora de horas extras com suporte a N marcações, identificacao automatica de almoco vs saidas intermediarias
 // @match        *://*/core/Ponto/Consulta*
@@ -14,10 +14,13 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.3';
+    const VERSION = '2.4';
 
-    // ─── Notas da versao (aparecem ao passar o mouse sobre "v2.3" no rodape) ───
+    // ─── Notas da versao (aparecem ao passar o mouse sobre a versao no rodape) ───
     const NOTAS_VERSAO = [
+        'v2.4',
+        '• Primeira versão distribuída pela atualização automática (teste do canal de atualização).',
+        '',
         'v2.3',
         '• Extra sobre 8h24: botões +0:30, +1:00, +1:36 e campo livre em minutos (ex.: 36, ou -30).',
         '• "Sair às": informe a hora de saída e veja quanto de extra (ou negativo) dá.',

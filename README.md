@@ -39,6 +39,10 @@ O Tampermonkey só atualiza quando o `@version` sobe. Não mude o `@name` nem o 
 
 ## Notas da versão
 
+### v2.4
+
+- Primeira versão distribuída pela atualização automática (teste do canal de atualização). Sem mudanças de funcionamento.
+
 ### v2.3
 
 - Extra sobre 8h24: botões +0:30, +1:00, +1:36 e campo livre em minutos (ex.: 36, ou -30).
