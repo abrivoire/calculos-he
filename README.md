@@ -39,6 +39,13 @@ O Tampermonkey só atualiza quando o `@version` sobe. Não mude o `@name` nem o 
 
 ## Notas da versão
 
+### v2.5
+
+- Botão "Esconder" no rodapé: some com a calculadora da página (e "Mostrar calculadora" para voltar). A escolha fica guardada.
+- Campo "Intervalo": planeje um almoço maior ou menor (minutos ou h:mm). Fica guardado; depois de batido, mostra o real.
+- Aviso quando o intervalo planejado fica abaixo de 1h numa jornada de mais de 6h.
+- Limpar também volta o intervalo para 1:06.
+
 ### v2.4
 
 - Primeira versão distribuída pela atualização automática (teste do canal de atualização). Sem mudanças de funcionamento.

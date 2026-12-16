@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Calculos HE v2.0
 // @namespace    http://tampermonkey.net/
-// @version      2.4
+// @version      2.5
 // @author       Arcenal e RBA
 // @description  Calculadora de horas extras com suporte a N marcações, identificacao automatica de almoco vs saidas intermediarias
 // @match        *://*/core/Ponto/Consulta*
@@ -14,10 +14,16 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.4';
+    const VERSION = '2.5';
 
     // ─── Notas da versao (aparecem ao passar o mouse sobre a versao no rodape) ───
     const NOTAS_VERSAO = [
+        'v2.5',
+        '• Botão "Esconder" no rodapé: some com a calculadora da página (e "Mostrar calculadora" para voltar). A escolha fica guardada.',
+        '• Campo "Intervalo": planeje um almoço maior ou menor (minutos ou h:mm). Fica guardado; depois de batido, mostra o real.',
+        '• Aviso quando o intervalo planejado fica abaixo de 1h numa jornada de mais de 6h.',
+        '• Limpar também volta o intervalo para 1:06.',
+        '',
         'v2.4',
         '• Primeira versão distribuída pela atualização automática (teste do canal de atualização).',
         '',
@@ -35,7 +41,42 @@
 
     const JORNADA_REGULAR = 8 * 60 + 24; // 8h24m
     const MAX_EXTRA_DIARIO = 96; // 1h36m (limite de HE por dia)
-    const INTERVALO_FIXO = 66; // 1h06m (intervalo de almoco)
+    const INTERVALO_FIXO = 66; // 1h06m (intervalo de almoco padrao)
+
+    // ─── Preferencias guardadas no navegador (localStorage) ───
+    const lerPref = (chave, padrao) => {
+        try {
+            const v = localStorage.getItem(`calculosHE.${chave}`);
+            return v === null ? padrao : JSON.parse(v);
+        } catch (e) { return padrao; }
+    };
+    const gravarPref = (chave, valor) => {
+        try { localStorage.setItem(`calculosHE.${chave}`, JSON.stringify(valor)); } catch (e) { /* sem armazenamento */ }
+    };
+
+    // NOVO v2.5: intervalo planejado para quando o almoco ainda nao foi batido (padrao 1h06)
+    let intervaloPlanejado = lerPref('intervalo', INTERVALO_FIXO);
+    // Meta em uso, mantida quando o quadro e redesenhado (ex.: ao mudar o intervalo)
+    let metaPersistida = null;
+    // Ultimo saldo lido, para nao buscar de novo a cada redesenho
+    let saldoCache = null;
+
+    // NOVO v2.5: esconder/mostrar a calculadora. Uma classe no <html> esconde o quadro
+    // e os resultados por linha; o rodape (com o botao "Mostrar") continua visivel.
+    const estaOculto = () => document.documentElement.classList.contains('he-oculto');
+    const definirOculto = (oculto) => {
+        document.documentElement.classList.toggle('he-oculto', oculto);
+        gravarPref('oculto', oculto);
+    };
+    const aplicarEstiloOculto = () => {
+        if (!document.getElementById('he-estilo-oculto')) {
+            const estilo = document.createElement('style');
+            estilo.id = 'he-estilo-oculto';
+            estilo.textContent = '.he-oculto .he-projecoes-box, .he-oculto .he-resultado { display: none !important; }';
+            document.head.appendChild(estilo);
+        }
+        document.documentElement.classList.toggle('he-oculto', !!lerPref('oculto', false));
+    };
     const HE_SABADO_LIMITE = 6 * 60; // 6h
     const MIN_ALMOCO = 30; // gaps menores que isso sao "saidas intermediarias", nunca almoco
 
@@ -300,7 +341,7 @@
         const obterIntervaloPorMeta = (metaMinutos) => {
             if (metaMinutos <= 4 * 60) return 0;
             if (metaMinutos <= 6 * 60) return 15;
-            return INTERVALO_FIXO;
+            return intervaloPlanejado;
         };
 
         // Soma de TODOS os gaps fechados (almoco real + saidas intermediarias)
@@ -352,12 +393,12 @@
             // Intervalo REAL batido
             projRetornoAlmoco = `${almocoGap.horarioRetorno} (real ${formatarMinutos(almocoGap.duracao)})`;
         } else if (almocoEmAndamento) {
-            const retornoPrevisto = ultimaMin + INTERVALO_FIXO;
+            const retornoPrevisto = ultimaMin + intervaloPlanejado;
             projRetornoAlmoco = formatarHora(retornoPrevisto);
             if (hoje) projRetornoAlmoco += ` (em intervalo há ${formatarMinutos(almocoDecorrido)})`;
         } else {
-            // 6h trabalhadas + intervalo fixo (1h06)
-            projRetornoAlmoco = formatarHora(inicioMin + somaGapsFechados + 6 * 60 + INTERVALO_FIXO);
+            // 6h trabalhadas + intervalo planejado (padrao 1h06)
+            projRetornoAlmoco = formatarHora(inicioMin + somaGapsFechados + 6 * 60 + intervaloPlanejado);
         }
 
         // NOVO v2.3: le o valor do campo. Aceita duas formas:
@@ -495,6 +536,7 @@
         const aplicarMeta = (metaMin, veioDaSaida = false) => {
             ultimoCampo = null; // depois do calculo os tres campos ficam sincronizados
             metaAtual = metaMin;
+            metaPersistida = metaMin;
             origemSaida = veioDaSaida;
             inputMeta.value = paraHHMM(metaMin);
             // positivo = extra, negativo = falta para 8h24 (ex.: 06:00 → -144)
@@ -565,8 +607,41 @@
             if (event.key === 'Enter') aplicarExtraLivre();
         });
 
-        // Direita, 2 linhas: (1) meta total e o Calcular unico | (2) extra, hora de saida e limpar
-        const direita1 = criarLinha(criarLabel('Meta:'), grupoMetas, inputMeta, botaoMeta);
+        // NOVO v2.5: intervalo de almoco planejado (minutos ou h:mm). Depois de batido
+        // o almoco, o campo mostra o intervalo real e fica travado.
+        const inputIntervalo = document.createElement('input');
+        inputIntervalo.type = 'text';
+        Object.assign(inputIntervalo.style, { border: '1px solid #b8c2cc', borderRadius: '4px' });
+        if (almocoGap) {
+            inputIntervalo.value = `${Math.floor(almocoGap.duracao / 60)}:${String(almocoGap.duracao % 60).padStart(2, '0')}`;
+            inputIntervalo.disabled = true;
+            inputIntervalo.title = 'Intervalo já batido hoje (valor real)';
+        } else {
+            inputIntervalo.value = `${Math.floor(intervaloPlanejado / 60)}:${String(intervaloPlanejado % 60).padStart(2, '0')}`;
+            inputIntervalo.title = 'Intervalo de almoço planejado: minutos (ex.: 90) ou h:mm (ex.: 1:30). Padrão 1:06';
+        }
+
+        const aplicarIntervalo = () => {
+            const v = inputIntervalo.value.trim();
+            let minutos = null;
+            const hm = /^(\d{1,2})[:h](\d{2})$/i.exec(v);
+            if (hm && Number(hm[2]) <= 59) minutos = Number(hm[1]) * 60 + Number(hm[2]);
+            else if (/^\d{1,3}$/.test(v)) minutos = Number(v);
+            if (minutos === null || minutos < 15 || minutos > 5 * 60) {
+                linhaResultadoMeta.textContent = 'Informe o intervalo em minutos (ex.: 90) ou h:mm (ex.: 1:30), entre 0:15 e 5:00.';
+                linhaResultadoMeta.style.color = '#c0392b';
+                return;
+            }
+            intervaloPlanejado = minutos;
+            gravarPref('intervalo', minutos);
+            exibirProjecoesAutomaticas(); // redesenha com o novo intervalo, mantendo a meta
+        };
+        inputIntervalo.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') aplicarIntervalo();
+        });
+
+        // Direita, 2 linhas: (1) meta, intervalo e o Calcular unico | (2) extra, hora de saida e limpar
+        const direita1 = criarLinha(criarLabel('Meta:'), grupoMetas, inputMeta, criarLabel('Intervalo:'), inputIntervalo, botaoMeta);
         const direita2 = criarLinha(criarLabel('Extra:'), grupoExtras, inputExtra, criarLabel('Sair às:'), inputSaida, botaoLimpar);
         // Controles compactos, para as 2 linhas caberem ao lado do texto
         [direita1, direita2].forEach(linha => linha.querySelectorAll('button, input').forEach(el => {
@@ -574,12 +649,17 @@
             el.style.padding = '1px 6px';
         }));
         // Campos de preencher com letra maior e em negrito, para leitura facil
-        [inputMeta, inputExtra, inputSaida].forEach(el => {
+        [inputMeta, inputExtra, inputSaida, inputIntervalo].forEach(el => {
             el.style.fontSize = '15px';
             el.style.fontWeight = 'bold';
             el.style.color = '#2c3e50';
             el.style.textAlign = 'center';
         });
+        inputIntervalo.style.width = '56px';
+        if (inputIntervalo.disabled) {
+            inputIntervalo.style.background = '#e9edf1';
+            inputIntervalo.style.color = '#7f8c8d';
+        }
         inputMeta.style.width = '64px';
         inputExtra.style.width = '56px';
         inputSaida.style.width = '64px';
@@ -644,7 +724,11 @@
             const faltando = meta < JORNADA_REGULAR;
             if (faltando) texto += ` Negativo: ${formatarMinutos(meta - JORNADA_REGULAR)} no banco.`;
 
-            if (faltando) {
+            // Aviso: intervalo planejado abaixo de 1h numa jornada de mais de 6h
+            const intervaloCurto = !almocoGap && meta > 6 * 60 && intervaloPendente(meta) < 60;
+            if (intervaloCurto) texto += ' ⚠️ Intervalo abaixo de 1h.';
+
+            if (faltando || intervaloCurto) {
                 linhaResultadoMeta.style.color = '#c0392b';
             } else if (meta > metaLimiteFinal) {
                 texto += ` ⚠️ Passa do limite de hoje (máx. ${formatarMinutos(Math.max(0, metaLimiteFinal - JORNADA_REGULAR))} de extra, saída até ${formatarHora(projSaidaLimite)}).`;
@@ -672,17 +756,28 @@
 
         // Calcular unico: usa o ultimo campo que foi digitado (Meta, Extra ou Sair às).
         // Como os tres andam juntos, sem edicao pendente ele recalcula pela meta.
-        [inputMeta, inputExtra, inputSaida].forEach(campo => {
+        [inputMeta, inputExtra, inputSaida, inputIntervalo].forEach(campo => {
             campo.addEventListener('input', () => { ultimoCampo = campo; });
         });
         botaoMeta.addEventListener('click', () => {
-            if (ultimoCampo === inputExtra) aplicarExtraLivre();
+            if (ultimoCampo === inputIntervalo) aplicarIntervalo();
+            else if (ultimoCampo === inputExtra) aplicarExtraLivre();
             else if (ultimoCampo === inputSaida) atualizarSaidaExtra();
             else calcularPelaMeta();
         });
-        aplicarMeta(JORNADA_REGULAR);
+        aplicarMeta(metaPersistida ?? JORNADA_REGULAR);
 
-        botaoLimpar.addEventListener('click', () => aplicarMeta(JORNADA_REGULAR));
+        // Limpar: meta 8h24 e intervalo padrao 1h06
+        botaoLimpar.addEventListener('click', () => {
+            if (intervaloPlanejado !== INTERVALO_FIXO) {
+                intervaloPlanejado = INTERVALO_FIXO;
+                gravarPref('intervalo', INTERVALO_FIXO);
+                metaPersistida = JORNADA_REGULAR;
+                exibirProjecoesAutomaticas();
+            } else {
+                aplicarMeta(JORNADA_REGULAR);
+            }
+        });
 
         const linhaSaldoBH = document.createElement('div');
         Object.assign(linhaSaldoBH.style, { fontSize: '14px', whiteSpace: 'nowrap', alignSelf: 'flex-end' });
@@ -734,15 +829,32 @@
             fontSize: '12px', color: '#d3d3d3', marginTop: '4px', display: 'grid',
             gridTemplateColumns: '1fr auto', alignItems: 'center', gap: '8px'
         });
-        creditFooter.innerHTML = `<span style="text-align:left;">Desenvolvido por Arcenal e RBA</span><span class="he-versao" style="font-weight:bold;text-align:right;cursor:help;text-decoration:underline dotted;">v${VERSION}</span>`;
+        creditFooter.innerHTML = `<span style="text-align:left;">Desenvolvido por Arcenal e RBA</span><span style="text-align:right;white-space:nowrap;"><button type="button" class="he-toggle"></button> <span class="he-versao" style="font-weight:bold;cursor:help;text-decoration:underline dotted;">v${VERSION}</span></span>`;
         creditFooter.querySelector('.he-versao').title = NOTAS_VERSAO;
+
+        // NOVO v2.5: botao para esconder/mostrar tudo o que o script coloca na pagina
+        const botaoToggle = creditFooter.querySelector('.he-toggle');
+        Object.assign(botaoToggle.style, {
+            fontSize: '12px', padding: '0 8px', border: '1px solid #b8c2cc', borderRadius: '4px',
+            background: '#ffffff', color: '#1a5276', cursor: 'pointer', fontWeight: '600'
+        });
+        const atualizarRotuloToggle = () => {
+            botaoToggle.textContent = estaOculto() ? '👁 Mostrar calculadora' : 'Esconder';
+            botaoToggle.title = estaOculto() ? 'Mostrar os cálculos de horas extras' : 'Esconder os cálculos de horas extras desta página';
+        };
+        botaoToggle.addEventListener('click', () => {
+            definirOculto(!estaOculto());
+            atualizarRotuloToggle();
+        });
+        atualizarRotuloToggle();
 
         const heOriginal = container.querySelector('.he-total-extras');
         if (heOriginal) heOriginal.replaceWith(box);
         else container.insertBefore(box, container.firstChild);
         container.insertBefore(creditFooter, box);
 
-        buscarSaldoBancoHoras();
+        if (saldoCache !== null) mostrarSaldo(saldoCache);
+        else buscarSaldoBancoHoras();
     };
 
     // ════════════════════════════════════════════════════════════
@@ -782,6 +894,7 @@
     };
 
     const mostrarSaldo = (minutos) => {
+        saldoCache = minutos;
         const span = document.getElementById('bh-saldo');
         if (!span) return;
         span.textContent = formatarMinutos(minutos);
@@ -837,6 +950,7 @@
     //  Inicializacao: espera a tabela carregar (ate 20s)
     // ════════════════════════════════════════════════════════════
     const iniciar = () => {
+        aplicarEstiloOculto();
         calcularHoras();
         exibirProjecoesAutomaticas();
     };
